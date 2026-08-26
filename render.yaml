@@ -1,0 +1,17 @@
+# Render.com blueprint. Push this repo to GitHub, then in Render:
+#   New + -> Blueprint -> pick this repo. Render reads this file.
+# Set the two secret env vars (LINKEDIN_LI_AT, optionally LINKEDIN_JSESSIONID)
+# in the Render dashboard — do NOT put them here.
+services:
+  - type: web
+    name: linkedin-profile-api
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: LINKEDIN_LI_AT
+        sync: false          # set as a secret in the dashboard
+      - key: LINKEDIN_JSESSIONID
+        sync: false
+      - key: API_KEY
+        sync: false
