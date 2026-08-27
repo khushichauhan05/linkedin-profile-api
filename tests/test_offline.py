@@ -170,3 +170,43 @@ def test_has_credentials_flag():
     assert _client(linkedin_email="a@b.com", linkedin_password="pw")._has_credentials()
     assert not _client(linkedin_email="a@b.com")._has_credentials()
     assert not _client()._has_credentials()
+
+
+class _FakeResp:
+    """Minimal stand-in for a requests.Response."""
+
+    def __init__(self, status_code):
+        self.status_code = status_code
+
+    @property
+    def is_redirect(self):
+        return self.status_code in (301, 302, 303, 307, 308)
+
+    def json(self):
+        return {}
+
+
+def test_redirect_to_login_raises_autherror_not_crash(monkeypatch):
+    # A rejected session makes LinkedIn 302 to the login wall. We must surface a
+    # clean AuthError, never follow it into a TooManyRedirects crash.
+    c = _client(linkedin_li_at="AQ_fake")
+    c._authenticated = True  # skip real network auth
+    monkeypatch.setattr(c.session, "get", lambda *a, **k: _FakeResp(302))
+    with pytest.raises(AuthError):
+        c._get("/me")
+
+
+def test_redirect_does_not_follow(monkeypatch):
+    # Assert we pass allow_redirects=False so requests can't loop.
+    captured = {}
+
+    def fake_get(*args, **kwargs):
+        captured.update(kwargs)
+        return _FakeResp(302)
+
+    c = _client(linkedin_li_at="AQ_fake")
+    c._authenticated = True
+    monkeypatch.setattr(c.session, "get", fake_get)
+    with pytest.raises(AuthError):
+        c._get("/me")
+    assert captured.get("allow_redirects") is False

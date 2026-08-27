@@ -128,7 +128,11 @@ class LinkedInClient:
             )
 
         # (1) Bootstrap cookies (JSESSIONID / bcookie) from the auth endpoint.
-        self.session.get(AUTH_URL, timeout=self.settings.request_timeout)
+        self.session.get(
+            AUTH_URL,
+            timeout=self.settings.request_timeout,
+            allow_redirects=False,
+        )
         jsessionid = (self.session.cookies.get("JSESSIONID") or "").strip('"')
         if not jsessionid:
             raise AuthError("Login bootstrap failed: LinkedIn set no JSESSIONID.")
@@ -176,7 +180,9 @@ class LinkedInClient:
 
     def _bootstrap_jsessionid(self) -> str:
         resp = self.session.get(
-            LINKEDIN_BASE, timeout=self.settings.request_timeout
+            LINKEDIN_BASE,
+            timeout=self.settings.request_timeout,
+            allow_redirects=False,
         )
         jsession = resp.cookies.get("JSESSIONID")
         if not jsession:
@@ -195,11 +201,19 @@ class LinkedInClient:
             self.authenticate()
 
         url = f"{VOYAGER_BASE}{path}"
+        # Do NOT follow redirects: a rejected session makes LinkedIn 302 to the
+        # login/authwall, which itself redirects, producing an endless loop
+        # (requests raises TooManyRedirects). We treat any 3xx as "session
+        # rejected" and handle it like a 401 instead.
         resp = self.session.get(
-            url, params=params or None, timeout=self.settings.request_timeout
+            url,
+            params=params or None,
+            timeout=self.settings.request_timeout,
+            allow_redirects=False,
         )
 
-        if resp.status_code in (401, 403):
+        session_rejected = resp.status_code in (401, 403) or resp.is_redirect
+        if session_rejected:
             # Self-heal: the session expired/was rejected. If we have account
             # credentials, mint a fresh li_at via login and retry the call once.
             if _allow_reauth and self._has_credentials():
@@ -212,10 +226,11 @@ class LinkedInClient:
                 self._authenticated = True
                 return self._get(path, _allow_reauth=False, **params)
             raise AuthError(
-                "LinkedIn rejected the session (HTTP %s). The li_at cookie is "
+                "LinkedIn rejected the session (HTTP %s%s). The li_at cookie is "
                 "likely expired/invalid, or a security checkpoint was hit. "
                 "Set LINKEDIN_EMAIL/PASSWORD for auto-refresh, or supply a fresh "
-                "LINKEDIN_LI_AT." % resp.status_code
+                "LINKEDIN_LI_AT."
+                % (resp.status_code, ", redirected to login" if resp.is_redirect else "")
             )
         if resp.status_code == 404:
             raise ProfileNotFound("Profile not found (HTTP 404).")
@@ -257,9 +272,10 @@ class LinkedInClient:
 
     def health(self) -> bool:
         """Cheap authenticated call used by the /health endpoint to confirm the
-        session still works."""
+        session still works. Never raises — /health must not 500."""
         try:
             self._get("/me")
             return True
-        except LinkedInError:
+        except Exception as exc:  # noqa: BLE001 - health must always answer
+            logger.info("health check failed: %s", exc)
             return False
