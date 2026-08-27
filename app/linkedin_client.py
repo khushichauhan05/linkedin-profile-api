@@ -143,15 +143,24 @@ class LinkedInClient:
                 "Cannot log in: LINKEDIN_EMAIL / LINKEDIN_PASSWORD are not set."
             )
 
-        # (1) Bootstrap cookies (JSESSIONID / bcookie) from the auth endpoint.
-        # Start clean so the bootstrap gives us exactly one JSESSIONID.
+        # (1) Bootstrap a guest JSESSIONID. The homepage reliably sets one
+        # (the /uas/authenticate GET does not always). Start clean so we end up
+        # with exactly one JSESSIONID.
         self.session.cookies.clear()
         self.session.get(
-            AUTH_URL,
+            LINKEDIN_BASE,
             timeout=self.settings.request_timeout,
-            allow_redirects=False,
+            allow_redirects=True,
         )
         jsessionid = (self._cookie_value("JSESSIONID") or "").strip('"')
+        if not jsessionid:
+            # Fallback: try the auth endpoint too.
+            self.session.get(
+                AUTH_URL,
+                timeout=self.settings.request_timeout,
+                allow_redirects=True,
+            )
+            jsessionid = (self._cookie_value("JSESSIONID") or "").strip('"')
         if not jsessionid:
             raise AuthError("Login bootstrap failed: LinkedIn set no JSESSIONID.")
 
