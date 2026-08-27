@@ -17,10 +17,18 @@ class Settings(BaseSettings):
 
     # --- LinkedIn session credentials (backend, kept out of the repo) ---
     # li_at is the primary session cookie of a logged-in LinkedIn account.
+    # Optional if LINKEDIN_EMAIL/PASSWORD are set (the app can log in itself).
     linkedin_li_at: str = ""
     # JSESSIONID is used both as a cookie and as the CSRF token for Voyager.
     # If left blank we bootstrap a fresh one automatically on startup.
     linkedin_jsessionid: str = ""
+
+    # --- Optional account login (enables self-healing sessions) ---
+    # If set, the app logs in with these to mint a fresh li_at automatically
+    # whenever the current session is missing or rejected (expired cookie).
+    # This is what keeps the deployed API working without manual cookie edits.
+    linkedin_email: str = ""
+    linkedin_password: str = ""
 
     # --- Optional simple auth for OUR api so it isn't wide open ---
     # If set, callers must send `X-API-Key: <value>`. If blank, the API is open.
@@ -43,6 +51,8 @@ class Settings(BaseSettings):
         return {
             "linkedin_li_at": mask(self.linkedin_li_at),
             "linkedin_jsessionid": mask(self.linkedin_jsessionid),
+            "linkedin_email": mask(self.linkedin_email),
+            "linkedin_password": mask(self.linkedin_password),
             "api_key": mask(self.api_key),
             "request_timeout": self.request_timeout,
         }

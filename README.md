@@ -18,6 +18,7 @@ backend session cookie. No official/partner API is used.
 
 ## Table of contents
 - [How it works (approach)](#how-it-works-approach)
+- [Authentication design](#authentication-design)
 - [API documentation](#api-documentation)
 - [Response schema](#response-schema)
 - [Local setup](#local-setup)
@@ -42,7 +43,9 @@ backend session cookie. No official/partner API is used.
 
    We install those cookies on a `requests.Session`, set
    `csrf-token: <JSESSIONID>` and `x-restli-protocol-version: 2.0.0`, and we can
-   now call Voyager exactly like the website does. (`app/linkedin_client.py`)
+   now call Voyager exactly like the website does. Where the session *comes
+   from* is a small strategy layer with a self-healing fallback — see
+   [Authentication design](#authentication-design) below. (`app/linkedin_client.py`)
 
 3. **Data endpoints** — We call the endpoints the profile page itself uses:
    - `GET /voyager/api/identity/profiles/{public_id}/profileView`
@@ -67,6 +70,66 @@ far faster, lighter, and more stable than driving Selenium/Playwright and
 scraping the DOM — and it's what the challenge means by *"reverse engineer the
 LinkedIn APIs."* The trade-off is that it depends on the private API shape,
 which LinkedIn can change.
+
+---
+
+## Authentication design
+
+The core requirement — *accept **any** profile URL and return that person's full
+profile* — dictates the auth strategy, so this is worth making explicit.
+
+### Why not "Sign in with LinkedIn" / the official API?
+
+"Sign in with LinkedIn" is OAuth 2.0 / OpenID Connect — the *sanctioned* API.
+It was considered and **rejected**, for two independent reasons:
+
+1. **Scope.** An OAuth access token only grants the **logged-in user's own**
+   basic fields (`/v2/userinfo` → name, picture, email, and only what the app is
+   approved for). There is **no scope** that lets you pass an arbitrary profile
+   URL and read a stranger's experience/education/skills. LinkedIn intentionally
+   does not expose third-party profiles through OAuth.
+2. **Mandate.** The challenge is explicitly *"reverse engineer LinkedIn APIs."*
+   OAuth is the official API — using it would be the opposite of the task, and
+   it structurally cannot return arbitrary profiles anyway.
+
+The only credential that can view an arbitrary profile is a **logged-in member
+session** — i.e. impersonating exactly what a normal logged-in human sees when
+they open that URL. That is the private-Voyager path this project takes, and the
+same approach every product in this space (Proxycurl, PhantomBuster) relies on.
+
+### The only remaining choice: how to hold the member session
+
+Fetching is decoupled from *where the session comes from*. Two auth sources are
+supported, and providing both makes the deployment **self-healing**:
+
+| Source | Config | Behaviour |
+|--------|--------|-----------|
+| **Cookie** | `LINKEDIN_LI_AT` | Installed directly. Fast, but expires (~months) and needs manual refresh. |
+| **Login** | `LINKEDIN_EMAIL` + `LINKEDIN_PASSWORD` | Reverse-engineered credential POST to LinkedIn's own `/uas/authenticate` JSON endpoint (the same call the web login makes) to **mint a fresh `li_at`**. |
+
+**Resolution / self-heal policy** (`app/linkedin_client.py`):
+
+```
+authenticate():
+    if LINKEDIN_LI_AT      -> install cookie session      (fast path)
+    elif email + password  -> login() -> fresh li_at      (login path)
+    else                   -> AuthError (nothing configured)
+
+_get(path):                # every Voyager call goes through here
+    on HTTP 401/403 and credentials present:
+        login() -> mint fresh li_at -> retry the call once   (self-heal)
+```
+
+So with `LINKEDIN_EMAIL`/`PASSWORD` set, an expired cookie **repairs itself** on
+the next request instead of returning an error — which is what keeps the hosted
+API working days later without manual intervention.
+
+> **Caveat (documented, not hidden):** programmatic logins from datacenter IPs
+> (Render, etc.) can trigger a security challenge (CAPTCHA / 2FA / email
+> verification), in which case login returns a non-`PASS` result. The robust
+> production setup is therefore **cookie + credentials together**: the cookie
+> carries normal traffic, and login is the best-effort auto-refresh. See
+> [Known limitations](#known-limitations).
 
 ---
 
@@ -202,21 +265,37 @@ docker run -p 8000:8000 --env-file .env linkedin-profile-api
 
 ---
 
-## Getting your LinkedIn cookie
+## Getting your LinkedIn credentials
 
-The backend needs one cookie from a logged-in account:
+You must configure **one** of the two auth sources (or both — see
+[Authentication design](#authentication-design)). Use a **dedicated throwaway
+account**, never your primary one.
 
-1. Log in to **linkedin.com** in Chrome (use a **secondary account**).
+### Option A — session cookie (`LINKEDIN_LI_AT`)
+
+1. Log in to **linkedin.com** in Chrome (secondary account).
 2. Open DevTools (**F12**) → **Application** tab → **Storage → Cookies →
    `https://www.linkedin.com`**.
 3. Copy the **Value** of the cookie named **`li_at`** → this is `LINKEDIN_LI_AT`.
-4. *(Optional but more reliable)* copy the **`JSESSIONID`** value (looks like
-   `ajax:1234567890123456789`) → this is `LINKEDIN_JSESSIONID`. If you skip it,
-   the app fetches a fresh one automatically.
+4. *(Optional, more reliable)* copy the **`JSESSIONID`** value (looks like
+   `ajax:1234567890123456789`) → `LINKEDIN_JSESSIONID`. If skipped, the app
+   fetches a fresh one automatically.
+
+### Option B — account login (`LINKEDIN_EMAIL` + `LINKEDIN_PASSWORD`)
+
+Set the account's email and password. The app logs in itself and refreshes the
+session automatically when it expires (self-healing). No manual cookie handling.
+
+### Recommended: both
+
+Set the cookie **and** the login. Normal traffic uses the cookie; when it
+expires, login mints a fresh one on the next request with zero downtime. This is
+what keeps a hosted demo working days after deploy. (Caveat: logins from
+datacenter IPs can hit a security challenge — see
+[Known limitations](#known-limitations).)
 
 Put these in `.env` locally, or in your host's secret env vars in production.
-The `li_at` cookie expires periodically (and on password change / logout) — when
-`/health` reports `invalid`, refresh it.
+`/health` reports whether the backing session is currently valid.
 
 ---
 
@@ -228,9 +307,11 @@ blueprint. **Render** is the quickest free HTTPS path:
 1. Push this repo to a **public GitHub repo**.
 2. On [Render](https://render.com): **New + → Blueprint** → select the repo.
    Render reads `render.yaml` and builds the Docker image.
-3. In the service's **Environment** tab, add secret env vars:
+3. In the service's **Environment** tab, add secret env vars (provide the
+   cookie, the login, or both — see [Authentication design](#authentication-design)):
    - `LINKEDIN_LI_AT` = your cookie value
    - `LINKEDIN_JSESSIONID` = *(optional)*
+   - `LINKEDIN_EMAIL` / `LINKEDIN_PASSWORD` = *(enables self-healing session)*
    - `API_KEY` = *(optional, to lock down your endpoint)*
 4. Deploy. You get `https://<name>.onrender.com`. Verify with
    `GET /health` then `GET /profile?url=...`.
@@ -258,7 +339,18 @@ just set the same env vars and expose `$PORT`.
   exercise / educational use.
 - **Private API can change.** Voyager is undocumented and LinkedIn changes it
   without notice; endpoints or field names may shift and require updates.
-- **Cookie lifecycle.** `li_at` expires and must be refreshed periodically.
+- **Cookie lifecycle.** `li_at` expires (typically weeks–months, and on logout /
+  password change). With `LINKEDIN_EMAIL`/`PASSWORD` configured the session
+  self-heals on the next request; with only a cookie, refresh it manually.
+- **Login challenges.** The username/password path posts to LinkedIn's
+  `/uas/authenticate`. From datacenter IPs (cloud hosts) LinkedIn often responds
+  with a security challenge (CAPTCHA / 2FA / email verification), so automatic
+  login is best-effort, not guaranteed. A valid `li_at` cookie always works and
+  is the recommended primary credential; login is the auto-refresh fallback.
+  This is inherent to reverse-engineering LinkedIn — no auth-free path exists,
+  because all profile data sits behind a member login (which is *why* the
+  official "Sign in with LinkedIn"/OAuth API can't satisfy this challenge; see
+  [Authentication design](#authentication-design)).
 - **Visibility scope.** You only see what the backing account can see. Some
   fields (full contact info, some connections, out-of-network details) may be
   restricted or absent depending on the relationship and the target's privacy

@@ -124,3 +124,49 @@ def test_skills_endpoint_preferred():
         skills_payload={"elements": [{"name": "Go"}, {"name": "Rust"}]},
     )
     assert prof.skills == ["Go", "Rust"]
+
+
+# --------------------------------------------------------------- auth routing
+# These verify which auth path authenticate() selects, without any network.
+from app.config import Settings
+from app.linkedin_client import AuthError, LinkedInClient
+
+
+def _client(**overrides) -> LinkedInClient:
+    base = dict(
+        linkedin_li_at="",
+        linkedin_jsessionid="ajax:123",  # avoids the network bootstrap
+        linkedin_email="",
+        linkedin_password="",
+    )
+    base.update(overrides)
+    return LinkedInClient(Settings(**base))
+
+
+def test_no_credentials_raises_autherror():
+    with pytest.raises(AuthError):
+        _client().authenticate()
+
+
+def test_cookie_path_installs_session(monkeypatch):
+    called = {"login": False}
+    c = _client(linkedin_li_at="AQ_fake_cookie")
+    monkeypatch.setattr(c, "_login", lambda: called.__setitem__("login", True))
+    c.authenticate()
+    assert c._authenticated is True
+    assert c.session.cookies.get("li_at") == "AQ_fake_cookie"
+    assert called["login"] is False  # cookie present -> no login attempted
+
+
+def test_login_path_used_when_only_credentials(monkeypatch):
+    called = {"login": False}
+    c = _client(linkedin_email="a@b.com", linkedin_password="pw")
+    monkeypatch.setattr(c, "_login", lambda: called.__setitem__("login", True))
+    c.authenticate()
+    assert called["login"] is True  # no cookie -> login path chosen
+
+
+def test_has_credentials_flag():
+    assert _client(linkedin_email="a@b.com", linkedin_password="pw")._has_credentials()
+    assert not _client(linkedin_email="a@b.com")._has_credentials()
+    assert not _client()._has_credentials()

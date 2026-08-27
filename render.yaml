@@ -9,9 +9,15 @@ services:
     plan: free
     healthCheckPath: /health
     envVars:
+      # Provide EITHER LINKEDIN_LI_AT, OR LINKEDIN_EMAIL + LINKEDIN_PASSWORD,
+      # or both (both = self-healing: cookie first, login auto-refreshes it).
       - key: LINKEDIN_LI_AT
         sync: false          # set as a secret in the dashboard
       - key: LINKEDIN_JSESSIONID
+        sync: false
+      - key: LINKEDIN_EMAIL
+        sync: false
+      - key: LINKEDIN_PASSWORD
         sync: false
       - key: API_KEY
         sync: false
