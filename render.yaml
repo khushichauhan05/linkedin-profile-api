@@ -19,5 +19,9 @@ services:
         sync: false
       - key: LINKEDIN_PASSWORD
         sync: false
+      # Residential proxy — usually REQUIRED when hosted, since LinkedIn 403s
+      # datacenter IPs. Format: http://user:pass@host:port
+      - key: PROXY_URL
+        sync: false
       - key: API_KEY
         sync: false

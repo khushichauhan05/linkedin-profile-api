@@ -34,6 +34,12 @@ class Settings(BaseSettings):
     # If set, callers must send `X-API-Key: <value>`. If blank, the API is open.
     api_key: str = ""
 
+    # --- Optional outbound proxy for LinkedIn traffic ---
+    # LinkedIn blocks logins/sessions from datacenter IPs (cloud hosts return
+    # 403 challenges). Route requests through a RESIDENTIAL proxy so LinkedIn
+    # sees a normal IP. Format: http://user:pass@host:port  (blank = direct).
+    proxy_url: str = ""
+
     # --- HTTP client tuning ---
     request_timeout: int = 20
     user_agent: str = (
@@ -54,6 +60,7 @@ class Settings(BaseSettings):
             "linkedin_email": mask(self.linkedin_email),
             "linkedin_password": mask(self.linkedin_password),
             "api_key": mask(self.api_key),
+            "proxy_url": mask(self.proxy_url),
             "request_timeout": self.request_timeout,
         }
 

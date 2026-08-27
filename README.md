@@ -131,6 +131,21 @@ API working days later without manual intervention.
 > carries normal traffic, and login is the best-effort auto-refresh. See
 > [Known limitations](#known-limitations).
 
+### Hosting reality: datacenter IPs need a residential proxy
+
+LinkedIn actively blocks **datacenter/cloud IP ranges** — from a host like
+Render, both a replayed cookie and a fresh login commonly get a **403 challenge**
+even when the same credentials work fine from a normal (residential) connection.
+This is not a bug in the client; it's LinkedIn's anti-automation on server IPs,
+and it's why every hosted scraper (PhantomBuster included) runs through
+residential proxies.
+
+Set **`PROXY_URL`** (`http://user:pass@host:port`, from a residential proxy
+provider) and the client routes all LinkedIn traffic through it, so LinkedIn
+sees a residential IP instead of the datacenter. Leave it blank to go direct
+(fine for local runs from a normal connection). This is the piece that makes the
+hosted deployment actually return data.
+
 ---
 
 ## API documentation
@@ -312,6 +327,8 @@ blueprint. **Render** is the quickest free HTTPS path:
    - `LINKEDIN_LI_AT` = your cookie value
    - `LINKEDIN_JSESSIONID` = *(optional)*
    - `LINKEDIN_EMAIL` / `LINKEDIN_PASSWORD` = *(enables self-healing session)*
+   - `PROXY_URL` = *(residential proxy — usually required so LinkedIn doesn't
+     403 the datacenter IP; see [Authentication design](#authentication-design))*
    - `API_KEY` = *(optional, to lock down your endpoint)*
 4. Deploy. You get `https://<name>.onrender.com`. Verify with
    `GET /health` then `GET /profile?url=...`.

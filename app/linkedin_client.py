@@ -74,6 +74,13 @@ class LinkedInClient:
                 "x-li-lang": "en_US",
             }
         )
+        # Route all LinkedIn traffic through a residential proxy when configured,
+        # so requests don't originate from a datacenter IP (which LinkedIn 403s).
+        if settings.proxy_url:
+            self.session.proxies.update(
+                {"http": settings.proxy_url, "https": settings.proxy_url}
+            )
+            logger.info("Outbound LinkedIn traffic routed through configured proxy.")
         self._authenticated = False
 
     # ------------------------------------------------------------------ auth
