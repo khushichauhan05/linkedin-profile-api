@@ -26,6 +26,7 @@ Two auth modes are supported (see ``authenticate``):
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any, Optional
 
 import requests
@@ -55,6 +56,10 @@ class ProfileNotFound(LinkedInError):
 
 class RateLimited(LinkedInError):
     """Raised when LinkedIn throttles us (HTTP 429)."""
+
+
+class EndpointGone(LinkedInError):
+    """Raised when an endpoint returns HTTP 410 (LinkedIn deprecated it)."""
 
 
 class LinkedInClient:
@@ -230,7 +235,13 @@ class LinkedInClient:
         return jsession.strip('"')
 
     # --------------------------------------------------------------- fetching
-    def _get(self, path: str, _allow_reauth: bool = True, **params: Any) -> dict:
+    def _get(
+        self,
+        path: str,
+        _allow_reauth: bool = True,
+        _429_retries: int = 2,
+        **params: Any,
+    ) -> dict:
         if not self._authenticated:
             self.authenticate()
 
@@ -258,7 +269,9 @@ class LinkedInClient:
                 self._authenticated = False
                 self._login()
                 self._authenticated = True
-                return self._get(path, _allow_reauth=False, **params)
+                return self._get(
+                    path, _allow_reauth=False, _429_retries=_429_retries, **params
+                )
             raise AuthError(
                 "LinkedIn rejected the session (HTTP %s%s). The li_at cookie is "
                 "likely expired/invalid, or a security checkpoint was hit. "
@@ -268,7 +281,22 @@ class LinkedInClient:
             )
         if resp.status_code == 404:
             raise ProfileNotFound("Profile not found (HTTP 404).")
+        if resp.status_code == 410:
+            # Endpoint deprecated by LinkedIn — caller may fall back to another.
+            raise EndpointGone(f"Endpoint gone (HTTP 410) for {path}.")
         if resp.status_code == 429:
+            # Back off and retry a couple of times before giving up — LinkedIn
+            # throttles bursts aggressively but recovers within seconds.
+            if _429_retries > 0:
+                wait = 2 * (3 - _429_retries)  # 2s, then 4s
+                logger.info("Rate limited (429); backing off %ss then retrying.", wait)
+                time.sleep(wait)
+                return self._get(
+                    path,
+                    _allow_reauth=_allow_reauth,
+                    _429_retries=_429_retries - 1,
+                    **params,
+                )
             raise RateLimited("LinkedIn rate limited the request (HTTP 429).")
         if resp.status_code >= 400:
             raise LinkedInError(
@@ -281,9 +309,37 @@ class LinkedInClient:
             raise LinkedInError("Voyager returned a non-JSON response.") from exc
 
     # ---------------------------------------------------------------- profile
+    # Decoration selecting a full profile projection on the dash endpoint. The
+    # exact recipe can change; the dash parser scans `included` by type so it
+    # tolerates variation.
+    _DASH_DECORATION = (
+        "com.linkedin.voyager.dash.deco.identity.profile.FullProfileWithEntities-57"
+    )
+
+    def get_profile(self, public_id: str) -> dict:
+        """Fetch a profile, tagged with its format for the parser.
+
+        Tries the classic ``profileView`` first; if LinkedIn has retired it
+        (HTTP 410), falls back to the modern ``dash`` profiles endpoint.
+        Returns ``{"format": "classic"|"dash", "data": <payload>}``.
+        """
+        try:
+            data = self._get(f"/identity/profiles/{public_id}/profileView")
+            return {"format": "classic", "data": data}
+        except EndpointGone:
+            logger.info(
+                "profileView is gone (410); falling back to dash for %s", public_id
+            )
+            data = self._get(
+                "/identity/dash/profiles",
+                q="memberIdentity",
+                memberIdentity=public_id,
+                decorationId=self._DASH_DECORATION,
+            )
+            return {"format": "dash", "data": data}
+
     def get_profile_view(self, public_id: str) -> dict:
-        """The classic aggregate endpoint: returns the profile plus nested
-        positionView / educationView / skillView / etc. in one call."""
+        """Back-compat: the classic aggregate endpoint only (may raise 410)."""
         return self._get(f"/identity/profiles/{public_id}/profileView")
 
     def get_contact_info(self, public_id: str) -> Optional[dict]:

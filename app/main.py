@@ -14,7 +14,7 @@ from .linkedin_client import (
     ProfileNotFound,
     RateLimited,
 )
-from .parser import parse_profile
+from .parser import parse_profile_auto
 from .schemas import ProfileResponse
 from .urls import InvalidProfileURL, extract_public_id
 
@@ -94,9 +94,9 @@ def get_profile(
 
     client = get_client(settings)
 
-    # 2. Fetch from Voyager.
+    # 2. Fetch from Voyager (classic profileView, with dash fallback on 410).
     try:
-        profile_view = client.get_profile_view(public_id)
+        raw = client.get_profile(public_id)
         skills_payload = client.get_skills(public_id)
         contact_payload = client.get_contact_info(public_id)
     except AuthError as exc:
@@ -108,9 +108,9 @@ def get_profile(
     except LinkedInError as exc:
         raise HTTPException(status_code=502, detail=f"Upstream error: {exc}")
 
-    # 3. Normalize into our schema.
-    profile = parse_profile(
-        public_id, profile_view, skills_payload, contact_payload
+    # 3. Normalize into our schema (parser picks classic vs dash automatically).
+    profile = parse_profile_auto(
+        public_id, raw, skills_payload, contact_payload
     )
     return ProfileResponse(input_url=url, profile=profile)
 

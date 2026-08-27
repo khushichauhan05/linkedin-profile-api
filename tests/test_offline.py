@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import pytest
 
-from app.parser import parse_profile
+from app.parser import parse_profile, parse_profile_auto, parse_profile_dash
 from app.urls import InvalidProfileURL, extract_public_id
 
 
@@ -194,6 +194,94 @@ def test_redirect_to_login_raises_autherror_not_crash(monkeypatch):
     monkeypatch.setattr(c.session, "get", lambda *a, **k: _FakeResp(302))
     with pytest.raises(AuthError):
         c._get("/me")
+
+
+DASH_PAYLOAD = {
+    "included": [
+        {
+            "$type": "com.linkedin.voyager.dash.identity.profile.Profile",
+            "firstName": "Khushi",
+            "lastName": "Chauhan",
+            "headline": "AI Engineer",
+            "summary": "I build ML systems.",
+            "geoLocationName": "Bengaluru, Karnataka, India",
+            "geoCountryName": "India",
+            "industryName": "Software Development",
+            "profilePicture": {
+                "displayImageReference": {
+                    "vectorImage": {
+                        "rootUrl": "https://media.licdn.com/dms/image/",
+                        "artifacts": [
+                            {"width": 100, "fileIdentifyingUrlPathSegment": "100/p.jpg"},
+                            {"width": 800, "fileIdentifyingUrlPathSegment": "800/p.jpg"},
+                        ],
+                    }
+                }
+            },
+        },
+        {
+            "$type": "com.linkedin.voyager.dash.identity.profile.Position",
+            "title": "AI Engineer",
+            "companyName": "Acme",
+            "locationName": "Remote",
+            "description": "Built RAG systems.",
+            "dateRange": {"start": {"year": 2023, "month": 6}, "end": None},
+        },
+        {
+            "$type": "com.linkedin.voyager.dash.identity.profile.Education",
+            "schoolName": "IIT",
+            "degreeName": "B.Tech",
+            "fieldOfStudy": "CS",
+            "dateRange": {"start": {"year": 2019}, "end": {"year": 2023}},
+        },
+        {
+            "$type": "com.linkedin.voyager.dash.identity.profile.Certification",
+            "name": "AWS ML",
+            "authority": "Amazon",
+        },
+        {
+            "$type": "com.linkedin.voyager.dash.identity.profile.Language",
+            "name": "English",
+            "proficiency": "NATIVE_OR_BILINGUAL",
+        },
+        {
+            "$type": "com.linkedin.voyager.dash.identity.profile.Skill",
+            "name": "Python",
+        },
+    ]
+}
+
+
+def test_parse_profile_dash_full():
+    prof = parse_profile_dash("khushi-chauhan", DASH_PAYLOAD)
+    assert prof.full_name == "Khushi Chauhan"
+    assert prof.headline == "AI Engineer"
+    assert prof.location == "Bengaluru, Karnataka, India"
+    assert prof.country == "India"
+    assert prof.about == "I build ML systems."
+    assert prof.images.profile_picture.endswith("800/p.jpg")  # largest artifact
+    assert prof.experience[0].company == "Acme"
+    assert prof.experience[0].date_range.start == "2023-06"
+    assert prof.experience[0].date_range.end is None
+    assert prof.education[0].school == "IIT"
+    assert prof.education[0].date_range.end == "2023"
+    assert prof.certifications[0].name == "AWS ML"
+    assert prof.languages[0].name == "English"
+    assert prof.skills == ["Python"]
+
+
+def test_parse_profile_auto_dispatch():
+    dash = parse_profile_auto("x", {"format": "dash", "data": DASH_PAYLOAD})
+    assert dash.full_name == "Khushi Chauhan"
+    classic = parse_profile_auto("x", {"format": "classic", "data": SAMPLE_PROFILE_VIEW})
+    assert classic.full_name == "Khushi Chauhan"
+
+
+def test_parse_profile_dash_empty():
+    prof = parse_profile_dash("nobody", {"included": []})
+    assert prof.public_id == "nobody"
+    assert prof.full_name is None
+    assert prof.experience == []
 
 
 def test_redirect_does_not_follow(monkeypatch):
