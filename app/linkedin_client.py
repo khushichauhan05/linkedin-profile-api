@@ -101,12 +101,28 @@ class LinkedInClient:
             )
         self._authenticated = True
 
+    def _cookie_value(self, name: str) -> Optional[str]:
+        """Read a cookie by name without raising when duplicates exist.
+
+        LinkedIn can set the same cookie (notably ``JSESSIONID``) on more than
+        one domain/path, and ``RequestsCookieJar.get`` raises CookieConflictError
+        in that case. We iterate and return the last match.
+        """
+        value = None
+        for cookie in self.session.cookies:
+            if cookie.name == name:
+                value = cookie.value
+        return value
+
     def _install_cookie_session(self, li_at: str) -> None:
         """Cookie path: pair a provided li_at with a JSESSIONID + CSRF token."""
         jsessionid = self.settings.linkedin_jsessionid.strip('"')
         if not jsessionid:
             jsessionid = self._bootstrap_jsessionid()
 
+        # Start from a clean jar so we never end up with duplicate JSESSIONIDs
+        # (which would later break cookie reads with a CookieConflictError).
+        self.session.cookies.clear()
         self.session.cookies.set("li_at", li_at, domain=".linkedin.com")
         self.session.cookies.set(
             "JSESSIONID", f'"{jsessionid}"', domain=".linkedin.com"
@@ -128,12 +144,14 @@ class LinkedInClient:
             )
 
         # (1) Bootstrap cookies (JSESSIONID / bcookie) from the auth endpoint.
+        # Start clean so the bootstrap gives us exactly one JSESSIONID.
+        self.session.cookies.clear()
         self.session.get(
             AUTH_URL,
             timeout=self.settings.request_timeout,
             allow_redirects=False,
         )
-        jsessionid = (self.session.cookies.get("JSESSIONID") or "").strip('"')
+        jsessionid = (self._cookie_value("JSESSIONID") or "").strip('"')
         if not jsessionid:
             raise AuthError("Login bootstrap failed: LinkedIn set no JSESSIONID.")
 
@@ -170,11 +188,11 @@ class LinkedInClient:
                 "verification) — common from datacenter IPs — or bad credentials. "
                 "As a fallback, set a fresh LINKEDIN_LI_AT cookie."
             )
-        if not self.session.cookies.get("li_at"):
+        if not self._cookie_value("li_at"):
             raise AuthError("Login reported PASS but no li_at cookie was issued.")
 
         # Re-sync the CSRF header to the (possibly rotated) JSESSIONID.
-        new_j = (self.session.cookies.get("JSESSIONID") or jsessionid).strip('"')
+        new_j = (self._cookie_value("JSESSIONID") or jsessionid).strip('"')
         self.session.headers["csrf-token"] = new_j
         logger.info("Authenticated via username/password; fresh li_at acquired.")
 
@@ -187,7 +205,7 @@ class LinkedInClient:
         jsession = resp.cookies.get("JSESSIONID")
         if not jsession:
             # Some responses set it on the shared jar rather than resp.cookies.
-            jsession = self.session.cookies.get("JSESSIONID")
+            jsession = self._cookie_value("JSESSIONID")
         if not jsession:
             raise AuthError(
                 "Could not bootstrap a JSESSIONID from LinkedIn. Provide "
